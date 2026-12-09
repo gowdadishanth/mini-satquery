@@ -1,0 +1,11 @@
+{
+  "title": "SatyaDristi",
+  "description": "Explore Sentinel satellite imagery, compare optical and radar scenes, and ask plain-language questions to understand land cover and environmental change.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}

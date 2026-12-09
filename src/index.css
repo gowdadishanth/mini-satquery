@@ -1,0 +1,140 @@
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap');
+@import 'leaflet/dist/leaflet.css';
+@import 'tailwindcss';
+
+@theme {
+  --font-sans: 'IBM Plex Sans', system-ui, -apple-system, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
+}
+
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+  --bg-canvas: #0B1220;
+  --bg-panel: #121A2B;
+  --bg-surface: #172136;
+  --bg-surface-hover: #1E2B45;
+  --border-subtle: #243049;
+  --border-strong: #324366;
+  --text-primary: #E6EAF2;
+  --text-secondary: #A1B0C8;
+  --text-muted: #7688A6;
+  --accent-teal: #3BA7A0;
+  --accent-teal-hover: #4ABDB6;
+  --accent-teal-dim: rgba(59, 167, 160, 0.14);
+  --accent-saffron: #E8913A;
+  --accent-saffron-dim: rgba(232, 145, 58, 0.14);
+  --status-error: #E05A5A;
+  --status-error-dim: rgba(224, 90, 90, 0.14);
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+  --bg-canvas: #F2F5FA;
+  --bg-panel: #FFFFFF;
+  --bg-surface: #F6F8FC;
+  --bg-surface-hover: #EBF0F7;
+  --border-subtle: #D5DFEC;
+  --border-strong: #B6C5DA;
+  --text-primary: #0F172A;
+  --text-secondary: #3B4C66;
+  --text-muted: #60738F;
+  --accent-teal: #1E827B;
+  --accent-teal-hover: #176C66;
+  --accent-teal-dim: rgba(30, 130, 123, 0.11);
+  --accent-saffron: #C8711D;
+  --accent-saffron-dim: rgba(200, 113, 29, 0.12);
+  --status-error: #C83A3A;
+  --status-error-dim: rgba(200, 58, 58, 0.11);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    overflow: hidden;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  a:focus-visible {
+    outline: 2px solid var(--accent-teal);
+    outline-offset: 2px;
+  }
+}
+
+/* Clean thin scrollbars for scientific panels */
+.sq-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.sq-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.sq-scroll::-webkit-scrollbar-thumb {
+  background: var(--border-subtle);
+  border-radius: 3px;
+}
+.sq-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--border-strong);
+}
+
+/* Leaflet integration overrides */
+.leaflet-container {
+  background: #08101d;
+  font-family: var(--font-sans);
+  height: 100%;
+  width: 100%;
+}
+
+.leaflet-container.sq-drawing-cursor {
+  cursor: crosshair !important;
+}
+
+.leaflet-control-attribution {
+  background: var(--bg-panel) !important;
+  color: var(--text-muted) !important;
+  border-top: 1px solid var(--border-subtle);
+  border-left: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: 10px !important;
+  padding: 2px 8px !important;
+  line-height: 1.5;
+}
+
+.leaflet-control-attribution a {
+  color: var(--accent-teal) !important;
+}
+
+.leaflet-popup-content-wrapper,
+.leaflet-popup-tip {
+  background: var(--bg-panel) !important;
+  color: var(--text-primary) !important;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px !important;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35) !important;
+}
+
+.leaflet-tooltip.sq-map-tooltip {
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  padding: 4px 8px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+}
+
+.leaflet-tooltip.sq-map-tooltip::before {
+  border-top-color: var(--border-subtle);
+}
