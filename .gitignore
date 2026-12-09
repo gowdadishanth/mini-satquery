@@ -8,7 +8,8 @@ build/
 !backend/.env.example
 .vercel/
 backend/.venv/
-backend/__pycache__/
+__pycache__/
+*.pyc
 backend/.pytest_cache/
 backend/reports/*.pdf
 !backend/reports/.gitkeep

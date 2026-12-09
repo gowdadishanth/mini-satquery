@@ -7,6 +7,5 @@ backend/__pycache__
 backend/.pytest_cache
 backend/tests
 backend/reports/*.pdf
-.figma
 SatyaDristi_Frontend_Guide.pdf
 SatyaDristi_Backend_Guide.pdf
