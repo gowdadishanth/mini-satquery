@@ -14,7 +14,7 @@ from app.config import Settings
 from app.schemas import AnalysisRequestPayload, ResolvedTaskType, SceneInputSlot
 
 MAX_AOI_KM2 = 10000.0
-MIN_AOI_KM2 = 0.05
+MIN_AOI_KM2 = 0.01
 MAX_QUESTION_LEN = 2000
 
 TASK_LABELS: dict[ResolvedTaskType, str] = {

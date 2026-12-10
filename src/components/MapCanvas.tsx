@@ -30,7 +30,7 @@ import type {
 } from '@/types/satquery';
 
 export const MAX_AOI_KM2 = 10000;
-export const MIN_AOI_KM2 = 0.05;
+export const MIN_AOI_KM2 = 0.01;
 
 export interface OverlayVisibility {
   boundingBoxes: boolean;
@@ -83,7 +83,7 @@ export function buildAoiFromBounds(
     Math.max(south, north),
   ];
   const polygon = turf.bboxPolygon(bbox);
-  const areaKm2 = Math.round((turf.area(polygon) / 1e6) * 100) / 100;
+  const areaKm2 = Math.round((turf.area(polygon) / 1e6) * 10000) / 10000;
   const center = turf.centroid(polygon);
   const [cLon, cLat] = center.geometry.coordinates;
   return {
@@ -223,7 +223,7 @@ function AoiDrawInteraction({
         [north, east],
       ]);
       const poly = turf.bboxPolygon([west, south, east, north]);
-      setDraftArea(Math.round((turf.area(poly) / 1e6) * 100) / 100);
+      setDraftArea(Math.round((turf.area(poly) / 1e6) * 10000) / 10000);
     };
 
     const finishDraw = () => {
@@ -284,7 +284,7 @@ function AoiDrawInteraction({
       }}
     >
       <Tooltip permanent direction="center" className="sq-map-tooltip">
-        {draftArea.toLocaleString(undefined, { maximumFractionDigits: 2 })} km²
+        {draftArea.toLocaleString(undefined, { maximumFractionDigits: 3 })} km²
         {exceeds ? ` (limit ${MAX_AOI_KM2.toLocaleString()} km²)` : ''}
       </Tooltip>
     </Rectangle>

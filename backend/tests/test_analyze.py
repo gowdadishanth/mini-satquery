@@ -686,3 +686,64 @@ def test_cors_allows_frontend_origin_only(tmp_path: Path) -> None:
         },
     )
     assert "access-control-allow-origin" not in bad_cors.headers
+
+
+def test_small_aoi_above_001_accepted_and_tiny_rejected(tmp_path: Path) -> None:
+    app = create_app(_make_settings(tmp_path))
+    client = TestClient(app)
+    tiff_bytes = _make_geotiff_bytes()
+
+    # ~0.0434 km2 (below old 0.05 km2 limit, inside default Delhi upload bbox) should pass
+    w, s, e, n = 77.1990, 28.6190, 77.2010, 28.6210
+    small_aoi = _sample_aoi([w, s, e, n])
+    small_aoi["areaKm2"] = 0.0434
+    ok_out = GeminiEOOutput(
+        short_answer="Small zoomed-in site analyzed.",
+        detailed_narrative="Zoomed-in site narrative.",
+        findings=["Building footprint visible."],
+        uncertainties=["10 m pixel spacing."],
+        bounding_boxes=[],
+        confidence_level="medium",
+        confidence_basis="Qualitative estimate.",
+    )
+    mock_client = _mock_gemini_client(ok_out)
+    with patch("app.gemini_client.genai.Client", return_value=mock_client):
+        ok_resp = client.post(
+            "/api/v1/analyze",
+            data={
+                "payload": json.dumps(
+                    {
+                        "mode": "single",
+                        "task": "vqa",
+                        "question": "What is here?",
+                        "aoi": small_aoi,
+                        "inputs": [_upload_slot("primary", "Primary Scene", "s.tif", tiff_bytes)],
+                    }
+                )
+            },
+            files={"file_primary": ("s.tif", tiff_bytes, "image/tiff")},
+        )
+    assert ok_resp.status_code == 200, ok_resp.text
+
+    # Below 0.01 km2 (~0.001 km2) must still be rejected cleanly
+    tw, ts, te, tn = 77.1999, 28.6199, 77.2002, 28.6202
+    tiny_aoi = _sample_aoi([tw, ts, te, tn])
+    tiny_aoi["areaKm2"] = 0.001
+    tiny_aoi["belowMinLimit"] = True
+    bad_resp = client.post(
+        "/api/v1/analyze",
+        data={
+            "payload": json.dumps(
+                {
+                    "mode": "single",
+                    "task": "vqa",
+                    "question": "What is here?",
+                    "aoi": tiny_aoi,
+                    "inputs": [_upload_slot("primary", "Primary Scene", "s.tif", tiff_bytes)],
+                }
+            )
+        },
+        files={"file_primary": ("s.tif", tiff_bytes, "image/tiff")},
+    )
+    assert bad_resp.status_code == 400
+    assert "0.01" in bad_resp.json()["message"]
