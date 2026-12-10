@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import math
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass
@@ -32,6 +33,21 @@ PLANETARY_COMPUTER_STAC_SEARCH_URL = (
 PLANETARY_COMPUTER_SAS_URL = (
     "https://planetarycomputer.microsoft.com/api/sas/v1/token/sentinel-1-grd"
 )
+WAYBACK_YEAR_RELEASES: dict[int, str] = {
+    2014: "5844",
+    2015: "28163",
+    2016: "18966",
+    2017: "25521",
+    2018: "23448",
+    2019: "4756",
+    2020: "29260",
+    2021: "26120",
+    2022: "45134",
+    2023: "56102",
+    2024: "16453",
+    2025: "13192",
+    2026: "26334",
+}
 
 
 class ImageryReadError(Exception):
@@ -278,6 +294,119 @@ def _read_s2_16bit_rgb(
     return _stretch_16bit_rgb(bands), clipped_wgs84, out_h, out_w
 
 
+def _lonlat_to_tile_xy(lon_deg: float, lat_deg: float, zoom: int) -> tuple[float, float]:
+    lat_clamped = max(-85.05112878, min(85.05112878, lat_deg))
+    lat_rad = math.radians(lat_clamped)
+    n = float(1 << zoom)
+    xtile = (lon_deg + 180.0) / 360.0 * n
+    ytile = (1.0 - math.asinh(math.tan(lat_rad)) / math.pi) / 2.0 * n
+    return xtile, ytile
+
+
+def _fetch_esri_tiles_stitch(
+    bbox: list[float],
+    year: int | None = None,
+    *,
+    max_side: int = 1024,
+    use_wayback: bool = False,
+) -> tuple[bytes, int, int, str] | None:
+    """Fetch high-resolution Esri Wayback or World Imagery tiles cropped to exact AOI bbox."""
+    min_lon, min_lat, max_lon, max_lat = bbox
+    delta_lon = abs(max_lon - min_lon)
+    if delta_lon > 0.3:
+        zoom = 13
+    elif delta_lon > 0.08:
+        zoom = 14
+    elif delta_lon > 0.02:
+        zoom = 15
+    elif delta_lon > 0.005:
+        zoom = 16
+    elif delta_lon > 0.002:
+        zoom = 17
+    else:
+        zoom = 18
+
+    release_id = WAYBACK_YEAR_RELEASES.get(year) if (use_wayback and year is not None) else None
+
+    def _attempt(z: int, rel_id: str | None) -> tuple[bytes, int, int, str] | None:
+        xf0, yf0 = _lonlat_to_tile_xy(min_lon, max_lat, z)
+        xf1, yf1 = _lonlat_to_tile_xy(max_lon, min_lat, z)
+        x_min, x_max = int(math.floor(min(xf0, xf1))), int(math.floor(max(xf0, xf1)))
+        y_min, y_max = int(math.floor(min(yf0, yf1))), int(math.floor(max(yf0, yf1)))
+        while (x_max - x_min + 1) * (y_max - y_min + 1) > 16 and z > 12:
+            z -= 1
+            xf0, yf0 = _lonlat_to_tile_xy(min_lon, max_lat, z)
+            xf1, yf1 = _lonlat_to_tile_xy(max_lon, min_lat, z)
+            x_min, x_max = int(math.floor(min(xf0, xf1))), int(math.floor(max(xf0, xf1)))
+            y_min, y_max = int(math.floor(min(yf0, yf1))), int(math.floor(max(yf0, yf1)))
+
+        coords = [(x, y) for x in range(x_min, x_max + 1) for y in range(y_min, y_max + 1)]
+        headers = {"User-Agent": "SatyaDristi/1.0"}
+
+        def _get_tile(client: httpx.Client, xy: tuple[int, int]) -> tuple[int, int, bytes | None]:
+            tx, ty = xy
+            if rel_id:
+                url = (
+                    f"https://wayback.maptiles.arcgis.com/arcgis/rest/services/"
+                    f"World_Imagery/WMTS/1.0.0/default028mm/MapServer/tile/{rel_id}/{z}/{ty}/{tx}"
+                )
+            else:
+                url = (
+                    f"https://services.arcgisonline.com/ArcGIS/rest/services/"
+                    f"World_Imagery/MapServer/tile/{z}/{ty}/{tx}"
+                )
+            try:
+                resp = client.get(url, headers=headers)
+                if resp.status_code == 200 and len(resp.content) > 500:
+                    return tx, ty, resp.content
+            except Exception:
+                return tx, ty, None
+            return tx, ty, None
+
+        cols = max(1, x_max - x_min + 1)
+        rows = max(1, y_max - y_min + 1)
+        canvas = Image.new("RGB", (cols * 256, rows * 256), (24, 30, 38))
+        success = 0
+        with httpx.Client(timeout=12.0, follow_redirects=True) as client:
+            with ThreadPoolExecutor(max_workers=min(8, max(1, len(coords)))) as pool:
+                for tx, ty, content in pool.map(lambda xy: _get_tile(client, xy), coords):
+                    if content is None:
+                        continue
+                    try:
+                        tile_im = Image.open(io.BytesIO(content)).convert("RGB")
+                        canvas.paste(tile_im, ((tx - x_min) * 256, (ty - y_min) * 256))
+                        success += 1
+                    except Exception:
+                        continue
+        if success == 0:
+            return None
+
+        px_left = max(0, min(canvas.width - 1, int(round((min(xf0, xf1) - x_min) * 256.0))))
+        px_right = max(px_left + 1, min(canvas.width, int(round((max(xf0, xf1) - x_min) * 256.0))))
+        py_top = max(0, min(canvas.height - 1, int(round((min(yf0, yf1) - y_min) * 256.0))))
+        py_bottom = max(py_top + 1, min(canvas.height, int(round((max(yf0, yf1) - y_min) * 256.0))))
+        cropped = canvas.crop((px_left, py_top, px_right, py_bottom))
+        out_h, out_w = _compute_out_shape(cropped.width, cropped.height, max_side, min_side=720)
+        if cropped.width != out_w or cropped.height != out_h:
+            cropped = cropped.resize((out_w, out_h), Image.Resampling.LANCZOS)
+        cropped = cropped.filter(ImageFilter.UnsharpMask(radius=1.0, percent=115, threshold=2))
+        buf = io.BytesIO()
+        cropped.save(buf, format="PNG")
+        src_note = (
+            f"Esri Wayback High-Resolution Imagery ({year}, Z{z})"
+            if rel_id
+            else f"Esri World Imagery High-Resolution Tiles (Z{z})"
+        )
+        return buf.getvalue(), out_w, out_h, src_note
+
+    res = _attempt(zoom, release_id)
+    if res is None and zoom >= 18:
+        res = _attempt(17, release_id)
+    if res is None and release_id is not None:
+        res = _attempt(zoom, None)
+    return res
+
+
 def _clip_sentinel2_optical(
     slot: SceneInputSlot,
     aoi: AOIGeometry,
@@ -286,6 +415,49 @@ def _clip_sentinel2_optical(
     scene = slot.scene
     assert scene is not None
     visual_url, rgb_urls = _resolve_s2_urls(slot, settings)
+
+    if scene.bbox and len(scene.bbox) == 4:
+        if (
+            min(scene.bbox[2], aoi.bbox[2]) <= max(scene.bbox[0], aoi.bbox[0])
+            or min(scene.bbox[3], aoi.bbox[3]) <= max(scene.bbox[1], aoi.bbox[1])
+        ):
+            raise ImageryReadError(
+                f"Sentinel-2 scene {scene.id} does not overlap the AOI raster extent."
+            )
+
+    w_span = max(1e-6, aoi.bbox[2] - aoi.bbox[0])
+    h_span = max(1e-6, aoi.bbox[3] - aoi.bbox[1])
+    approx_s2_px = min(w_span, h_span) * 11100.0
+    if approx_s2_px < 250.0:
+        scene_year: int | None = None
+        if len(scene.datetime) >= 4 and scene.datetime[:4].isdigit():
+            scene_year = int(scene.datetime[:4])
+        use_wayback = bool(
+            scene_year is not None
+            and scene_year in WAYBACK_YEAR_RELEASES
+            and (scene_year < 2024 or slot.slotKey == "before")
+        )
+        try:
+            hi_res = _fetch_esri_tiles_stitch(
+                aoi.bbox,
+                year=scene_year,
+                max_side=settings.max_clip_side_px,
+                use_wayback=use_wayback,
+            )
+        except Exception:
+            hi_res = None
+        if hi_res is not None:
+            png_bytes, width, height, hi_src = hi_res
+            return PreparedImage(
+                slot_key=slot.slotKey,
+                label=slot.label,
+                modality="optical",
+                png_bytes=png_bytes,
+                width=width,
+                height=height,
+                bbox=list(aoi.bbox),
+                source_detail=f"{hi_src} for Sentinel-2 ({scene.id}) clipped to AOI",
+            )
 
     env_opts = {
         "GDAL_DISABLE_READDIR_ON_OPEN": "EMPTY_DIR",

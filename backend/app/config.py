@@ -21,6 +21,8 @@ DEFAULT_ALLOWED_ASSET_HOSTS = frozenset(
         "sentinel1euwest.blob.core.windows.net",
         "planetarycomputer.microsoft.com",
         "earth-search.aws.element84.com",
+        "services.arcgisonline.com",
+        "wayback.maptiles.arcgis.com",
     }
 )
 
