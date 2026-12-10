@@ -455,7 +455,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         # Step 6: Overlay image + PDF generation + final payload (offloaded off event loop)
         t0_pdf = time.perf_counter()
         report_id = f"rep-{uuid.uuid4().hex[:12]}"
-        overlay_png = await asyncio.to_thread(render_overlay_image, target_img, boxes, use_evidence=True)
+        overlay_png = await asyncio.to_thread(render_overlay_image, target_img, boxes, use_evidence=False)
         pdf_path = settings.reports_dir / f"{report_id}.pdf"
         report_url = f"/api/v1/reports/{report_id}.pdf"
 

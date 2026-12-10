@@ -11,7 +11,7 @@ from typing import Any
 import httpx
 import numpy as np
 import rasterio
-from PIL import Image, ImageDraw, ImageEnhance, ImageFont
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
 from rasterio.enums import Resampling
 from rasterio.io import MemoryFile
 from rasterio.vrt import WarpedVRT
@@ -134,22 +134,26 @@ def _enhance_visual_clarity(
     *,
     is_true_color_tci: bool = False,
 ) -> Image.Image:
-    """Keep true-color imagery natural; only gently lift shadows on very dim scenes and resize cleanly."""
+    """Enhance natural dynamic range, upsample cleanly, and apply mild post-resize sharpening."""
+    orig_w = max(1, img.width)
     if is_true_color_tci:
         arr = np.asarray(img, dtype=np.float32)
         if arr.size > 0:
-            p98 = float(np.percentile(arr, 98.0))
-            p50 = float(np.percentile(arr, 50.0))
-            # Only lift very dark scenes without clipping highlights
-            if p98 < 165.0 and p50 < 65.0:
-                norm = np.clip(arr / max(1.0, p98), 0.0, 1.0)
-                img = Image.fromarray((np.power(norm, 1.0 / 1.25) * 255.0).astype(np.uint8), mode="RGB")
-        img = ImageEnhance.Sharpness(img).enhance(1.2)
-    else:
-        img = ImageEnhance.Sharpness(img).enhance(1.2)
+            p1, p50, p99 = (float(v) for v in np.percentile(arr, [1.0, 50.0, 99.0]))
+            # Lift dark or washed-out true-color clips jointly across RGB to preserve natural hues
+            if p99 > p1 + 12.0 and (p99 < 215.0 or p1 > 18.0):
+                norm = np.clip((arr - p1) / (p99 - p1), 0.0, 1.0)
+                if p99 < 165.0 and p50 < 65.0:
+                    norm = np.power(norm, 1.0 / 1.2)
+                img = Image.fromarray((norm * 255.0).astype(np.uint8), mode="RGB")
 
     if target_w and target_h and (img.width != target_w or img.height != target_h):
-        img = img.resize((target_w, target_h), Image.Resampling.BICUBIC)
+        img = img.resize((target_w, target_h), Image.Resampling.LANCZOS)
+
+    scale = img.width / orig_w
+    radius = min(3.0, max(1.4, scale * 0.14))
+    img = img.filter(ImageFilter.UnsharpMask(radius=radius, percent=145, threshold=2))
+    img = ImageEnhance.Contrast(img).enhance(1.06)
     return img
 
 
@@ -259,7 +263,7 @@ def _read_s2_16bit_rgb(
                 if max(win.width, win.height) <= settings.max_clip_side_px:
                     band = src.read(1, window=win.round_offsets().round_lengths())
                 else:
-                    band = src.read(1, window=win, out_shape=(out_h, out_w), resampling=Resampling.bilinear)
+                    band = src.read(1, window=win, out_shape=(out_h, out_w), resampling=Resampling.lanczos)
                 wgs84 = list(
                     transform_bounds(src.crs, "EPSG:4326", inter_left, inter_bottom, inter_right, inter_top)
                 )
@@ -295,9 +299,6 @@ def _clip_sentinel2_optical(
 
     out_h = out_w = None
     used_16bit = False
-    evidence_png: bytes | None = None
-    evidence_wgs84: list[float] | None = None
-    min_evidence_px = 160
     try:
         with rasterio.Env(**env_opts):
             if visual_url is not None:
@@ -325,7 +326,7 @@ def _clip_sentinel2_optical(
                                 band_indexes,
                                 window=win,
                                 out_shape=(len(band_indexes), out_h, out_w),
-                                resampling=Resampling.bilinear,
+                                resampling=Resampling.lanczos,
                             )
                         if data.dtype != np.uint8:
                             data = np.stack([_stretch_to_uint8(data[i]) for i in range(data.shape[0])], axis=0)
@@ -336,47 +337,6 @@ def _clip_sentinel2_optical(
                         clipped_wgs84 = list(
                             transform_bounds(src.crs, "EPSG:4326", inter_left, inter_bottom, inter_right, inter_top)
                         )
-
-                        # For tiny AOIs (< 160 native pixels), also build a wider context-framed view
-                        # with the exact AOI outlined in teal so PDF evidence is crisp and interpretable.
-                        if min(win.width, win.height) < min_evidence_px:
-                            px_x = abs(src.res[0])
-                            px_y = abs(src.res[1])
-                            ctx_cx = (inter_left + inter_right) / 2.0
-                            ctx_cy = (inter_bottom + inter_top) / 2.0
-                            ctx_hw = max((inter_right - inter_left) / 2.0, (min_evidence_px / 2.0) * px_x)
-                            ctx_hh = max((inter_top - inter_bottom) / 2.0, (min_evidence_px / 2.0) * px_y)
-                            c_left = max(src.bounds.left, ctx_cx - ctx_hw)
-                            c_bottom = max(src.bounds.bottom, ctx_cy - ctx_hh)
-                            c_right = min(src.bounds.right, ctx_cx + ctx_hw)
-                            c_top = min(src.bounds.top, ctx_cy + ctx_hh)
-                            c_win = from_bounds(c_left, c_bottom, c_right, c_top, transform=src.transform).round_offsets().round_lengths()
-                            c_data = src.read(band_indexes, window=c_win)
-                            if c_data.dtype != np.uint8:
-                                c_data = np.stack([_stretch_to_uint8(c_data[i]) for i in range(c_data.shape[0])], axis=0)
-                            evidence_wgs84 = list(
-                                transform_bounds(src.crs, "EPSG:4326", c_left, c_bottom, c_right, c_top)
-                            )
-                            c_sat = float(np.mean(np.all(c_data[:3] >= 250, axis=0))) if c_data.shape[0] >= 3 else 0.0
-                            if c_sat > 0.12 and rgb_urls is not None:
-                                ctx_aoi = AOIGeometry(
-                                    bbox=evidence_wgs84,
-                                    polygon=aoi.polygon,
-                                    areaKm2=aoi.areaKm2,
-                                    centroid=aoi.centroid,
-                                )
-                                c_data, evidence_wgs84, c_oh, c_ow = _read_s2_16bit_rgb(
-                                    rgb_urls, ctx_aoi, settings, env_opts
-                                )
-                                raw_ev_png, _, _ = _array_to_png_bytes(
-                                    c_data, target_w=c_ow, target_h=c_oh, is_true_color_tci=False
-                                )
-                            else:
-                                c_oh, c_ow = _compute_out_shape(c_win.width, c_win.height, settings.max_clip_side_px)
-                                raw_ev_png, _, _ = _array_to_png_bytes(
-                                    c_data, target_w=c_ow, target_h=c_oh, is_true_color_tci=True
-                                )
-                            evidence_png = _draw_aoi_outline(raw_ev_png, evidence_wgs84, clipped_wgs84)
 
                     # If TCI.tif is highlight-saturated (e.g., snow/glaciers/bright sand >= 255),
                     # switch to 16-bit B04/B03/B02 bands to recover full unclipped natural terrain detail.
@@ -396,30 +356,6 @@ def _clip_sentinel2_optical(
                         rgb_urls, aoi, settings, env_opts
                     )
                     used_16bit = True
-                    if evidence_png is None:
-                        w_span = max(1e-6, clipped_wgs84[2] - clipped_wgs84[0])
-                        h_span = max(1e-6, clipped_wgs84[3] - clipped_wgs84[1])
-                        # Estimate native 10m pixel count (~111km/deg) and build context frame if small
-                        approx_px = min(w_span, h_span) * 11100.0
-                        if approx_px < min_evidence_px:
-                            ctx_hw_deg = max(w_span / 2.0, 0.008)
-                            ctx_hh_deg = max(h_span / 2.0, 0.008)
-                            cx = (clipped_wgs84[0] + clipped_wgs84[2]) / 2.0
-                            cy = (clipped_wgs84[1] + clipped_wgs84[3]) / 2.0
-                            ctx_bbox = [cx - ctx_hw_deg, cy - ctx_hh_deg, cx + ctx_hw_deg, cy + ctx_hh_deg]
-                            ctx_aoi = AOIGeometry(
-                                bbox=ctx_bbox,
-                                polygon=aoi.polygon,
-                                areaKm2=aoi.areaKm2,
-                                centroid=aoi.centroid,
-                            )
-                            c_data, evidence_wgs84, c_oh, c_ow = _read_s2_16bit_rgb(
-                                rgb_urls, ctx_aoi, settings, env_opts
-                            )
-                            raw_ev_png, _, _ = _array_to_png_bytes(
-                                c_data, target_w=c_ow, target_h=c_oh, is_true_color_tci=False
-                            )
-                            evidence_png = _draw_aoi_outline(raw_ev_png, evidence_wgs84, clipped_wgs84)
             else:
                 assert rgb_urls is not None
                 data, clipped_wgs84, out_h, out_w = _read_s2_16bit_rgb(
@@ -449,8 +385,6 @@ def _clip_sentinel2_optical(
         height=height,
         bbox=clipped_wgs84,
         source_detail=f"Sentinel-2 L2A COG ({scene.id}) clipped to AOI",
-        evidence_png_bytes=evidence_png,
-        evidence_bbox=evidence_wgs84,
     )
 
 
@@ -562,9 +496,6 @@ def _clip_sentinel1_sar(
         "CPL_VSIL_CURL_CHUNK_SIZE": "1048576",
     }
 
-    evidence_png: bytes | None = None
-    evidence_wgs84: list[float] | None = None
-    min_evidence_px = 160
     try:
         with rasterio.Env(**env_opts):
             with rasterio.open(signed_url) as src:
@@ -602,29 +533,6 @@ def _clip_sentinel1_sar(
                     stretched = _stretch_to_uint8(log_arr)
                     clipped_wgs84 = [inter_left, inter_bottom, inter_right, inter_top]
 
-                    if min(win.width, win.height) < min_evidence_px:
-                        px_x = abs(vrt.res[0])
-                        px_y = abs(vrt.res[1])
-                        ctx_cx = (inter_left + inter_right) / 2.0
-                        ctx_cy = (inter_bottom + inter_top) / 2.0
-                        ctx_hw = max((inter_right - inter_left) / 2.0, (min_evidence_px / 2.0) * px_x)
-                        ctx_hh = max((inter_top - inter_bottom) / 2.0, (min_evidence_px / 2.0) * px_y)
-                        c_left = max(vrt.bounds.left, ctx_cx - ctx_hw)
-                        c_bottom = max(vrt.bounds.bottom, ctx_cy - ctx_hh)
-                        c_right = min(vrt.bounds.right, ctx_cx + ctx_hw)
-                        c_top = min(vrt.bounds.top, ctx_cy + ctx_hh)
-                        c_win = from_bounds(c_left, c_bottom, c_right, c_top, transform=vrt.transform)
-                        c_oh, c_ow = _compute_out_shape(c_win.width, c_win.height, settings.max_clip_side_px)
-                        c_arr = vrt.read(1, window=c_win, out_shape=(c_ow, c_oh)[::-1], resampling=Resampling.cubic)
-                        c_valid = np.isfinite(c_arr) & (c_arr > 0)
-                        if np.any(c_valid):
-                            c_log = np.zeros_like(c_arr, dtype=np.float32)
-                            c_log[c_valid] = np.log1p(c_arr[c_valid].astype(np.float32))
-                            c_str = _stretch_to_uint8(c_log)
-                            evidence_wgs84 = [c_left, c_bottom, c_right, c_top]
-                            raw_ev_png, _, _ = _array_to_png_bytes(c_str)
-                            evidence_png = _draw_aoi_outline(raw_ev_png, evidence_wgs84, clipped_wgs84)
-
         png_bytes, width, height = _array_to_png_bytes(stretched)
     except ImageryReadError:
         raise
@@ -642,8 +550,6 @@ def _clip_sentinel1_sar(
         height=height,
         bbox=clipped_wgs84,
         source_detail=f"Sentinel-1 GRD {pol_key.upper()} GeoTIFF ({scene.id}) GCP-warped & clipped to AOI",
-        evidence_png_bytes=evidence_png,
-        evidence_bbox=evidence_wgs84,
     )
 
 

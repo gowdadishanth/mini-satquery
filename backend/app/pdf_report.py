@@ -44,7 +44,7 @@ def _fit_rl_image(png_bytes: bytes, max_w: float, max_h: float) -> RLImage:
     with PILImage.open(io.BytesIO(png_bytes)) as im:
         w, h = im.size
         jpg_buf = io.BytesIO()
-        im.convert("RGB").save(jpg_buf, format="JPEG", quality=92, optimize=True)
+        im.convert("RGB").save(jpg_buf, format="JPEG", quality=95, subsampling=0, optimize=True)
     scale = min(max_w / max(1, w), max_h / max(1, h))
     jpg_buf.seek(0)
     return RLImage(jpg_buf, width=w * scale, height=h * scale)
